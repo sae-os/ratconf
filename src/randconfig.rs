@@ -1,4 +1,4 @@
-use super::{CONFIG, ConfigValues, Module, default_values, write_outputs};
+use super::{ConfigValues, Module, default_values, sidecar, write_outputs};
 use std::error::Error;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -35,7 +35,7 @@ fn random_values(modules: &[Module], seed: u32) -> ConfigValues {
     values
 }
 
-pub(super) fn generate(root: &Path, modules: &[Module]) -> Result<(), Box<dyn Error>> {
+pub(super) fn generate(active: &Path, modules: &[Module]) -> Result<(), Box<dyn Error>> {
     let seed = match env::var("KCONFIG_SEED") {
         Ok(input) => parse_seed(&input)?,
         Err(env::VarError::NotPresent) => {
@@ -43,17 +43,17 @@ pub(super) fn generate(root: &Path, modules: &[Module]) -> Result<(), Box<dyn Er
         }
         Err(error) => return Err(error.into()),
     };
-    write_random(root, modules, seed)
+    write_random(active, modules, seed)
 }
 
-fn write_random(root: &Path, modules: &[Module], seed: u32) -> Result<(), Box<dyn Error>> {
+fn write_random(active: &Path, modules: &[Module], seed: u32) -> Result<(), Box<dyn Error>> {
     println!("KCONFIG_SEED=0x{seed:08X}");
     let values = random_values(modules, seed);
-    let active = root.join(CONFIG);
+
     if active.try_exists()? {
-        fs::copy(active, root.join(".config.old"))?;
+        fs::copy(active, sidecar(active, ".old"))?;
     }
-    write_outputs(root, modules, &values)
+    write_outputs(active, modules, &values)
 }
 
 #[cfg(test)]
@@ -104,18 +104,18 @@ mod tests {
         let modules = fixture();
         let root = env::temp_dir().join(format!("ratconf-replay-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let active = root.join(CONFIG);
-        let cargo = root.join(crate::CARGO_CONFIG);
+        let active = root.join(crate::CONFIG);
+        let cargo = root.join(".config.cargo.toml");
         let backup = root.join(".config.old");
-        write_random(&root, &modules, 42).unwrap();
+        write_random(&active, &modules, 42).unwrap();
         assert!(!backup.exists());
         let first = fs::read(&active).unwrap();
         let features = fs::read(&cargo).unwrap();
-        write_random(&root, &modules, 7).unwrap();
+        write_random(&active, &modules, 7).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), first);
         assert_ne!(fs::read(&active).unwrap(), first);
-        write_random(&root, &modules, 42).unwrap();
-        crate::olddefconfig(&root, &modules).unwrap();
+        write_random(&active, &modules, 42).unwrap();
+        crate::olddefconfig(&active, &modules).unwrap();
         assert_eq!(fs::read(&active).unwrap(), first);
         assert_eq!(fs::read(&cargo).unwrap(), features);
         fs::remove_dir_all(root).unwrap();

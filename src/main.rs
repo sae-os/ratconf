@@ -21,7 +21,6 @@ use toml::Value;
 
 const ROOT_BUILD: &str = "SBuild.toml";
 const CONFIG: &str = ".config";
-const CARGO_CONFIG: &str = ".config.cargo.toml";
 
 #[derive(Clone, Debug)]
 struct Module {
@@ -56,23 +55,57 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let command = env::args()
-        .nth(1)
-        .unwrap_or_else(|| "menuconfig".to_string());
-    let root = env::current_dir()?;
+    let mut args = env::args().skip(1);
+    let mut root = None;
+    let mut config = None;
+    let mut command = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "help" | "--help" | "-h" => {
+                print_help();
+                return Ok(());
+            }
+            "--root" | "--config" => {
+                let slot = if arg == "--root" {
+                    &mut root
+                } else {
+                    &mut config
+                };
+                let path = args
+                    .next()
+                    .filter(|p| !p.is_empty() && !p.starts_with('-'))
+                    .ok_or_else(|| format!("{arg} requires a path"))?;
+                if slot.replace(PathBuf::from(path)).is_some() {
+                    return Err(format!("duplicate {arg}").into());
+                }
+            }
+            _ if arg.starts_with('-') || command.is_some() => {
+                return Err(format!("unexpected argument: {arg}").into());
+            }
+            _ => command = Some(arg),
+        }
+    }
+    let root = root.unwrap_or_else(|| PathBuf::from("."));
+    let command = command.as_deref().unwrap_or("menuconfig");
+    let explicit = config.is_some();
+    let config = root.join(config.unwrap_or_else(|| CONFIG.into()));
+    if explicit && matches!(command, "features" | "savedefconfig") && !config.try_exists()? {
+        return Err(format!("missing configuration: {}", config.display()).into());
+    }
     let builds = config_roots(&root)?;
     let modules = discover_modules(&builds)?;
 
-    match command.as_str() {
-        "menuconfig" => menuconfig(&root, &modules)?,
-        "randconfig" => randconfig::generate(&root, &modules)?,
-        "defconfig" => write_named_config(&root, &modules, "configs/defconfig.toml")?,
-        "tinyconfig" => write_named_config(&root, &modules, "configs/tinyconfig.toml")?,
-        "olddefconfig" => olddefconfig(&root, &modules)?,
-        "savedefconfig" => savedefconfig(&root, &modules)?,
-        "features" => print_features(&root, &modules)?,
+    match command {
+        "menuconfig" => menuconfig(&config, &modules)?,
+        "randconfig" => randconfig::generate(&config, &modules)?,
+        "defconfig" => write_named_config(&config, &modules, &root.join("configs/defconfig.toml"))?,
+        "tinyconfig" => {
+            write_named_config(&config, &modules, &root.join("configs/tinyconfig.toml"))?
+        }
+        "olddefconfig" => olddefconfig(&config, &modules)?,
+        "savedefconfig" => savedefconfig(&root, &config, &modules)?,
+        "features" => print_features(&config, &modules)?,
         "check" => check(&builds, &modules)?,
-        "help" | "--help" | "-h" => print_help(),
         other => return Err(format!("unknown command `{other}`").into()),
     }
 
@@ -80,9 +113,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn print_help() {
-    println!("ratconf commands:");
+    println!("ratconf [--root DIR] [--config FILE] [COMMAND]");
     println!("  menuconfig     open the TUI");
-    println!("  randconfig     replace .config with random values (optional KCONFIG_SEED)");
+    println!(
+        "  randconfig     replace the active configuration with random values (optional KCONFIG_SEED)"
+    );
     println!("  defconfig      write default config");
     println!("  tinyconfig     write tiny config");
     println!("  olddefconfig   preserve existing values and fill new defaults");
@@ -250,7 +285,7 @@ fn read_config(
     modules: &[Module],
 ) -> Result<ConfigValues, Box<dyn std::error::Error>> {
     let mut values = default_values(modules);
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(values);
     }
 
@@ -280,22 +315,35 @@ fn lookup_dotted<'a>(value: &'a Value, dotted: &str) -> Option<&'a toml::map::Ma
     current.as_table()
 }
 
+fn sidecar(config: &Path, suffix: &str) -> PathBuf {
+    let mut path = config.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
 fn write_named_config(
-    root: &Path,
+    config: &Path,
     modules: &[Module],
-    config_path: &str,
+    preset: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let values = read_config(&root.join(config_path), modules)?;
-    write_outputs(root, modules, &values)
+    if !preset.try_exists()? {
+        return Err(format!("missing preset: {}", preset.display()).into());
+    }
+    let values = read_config(preset, modules)?;
+    write_outputs(config, modules, &values)
 }
 
-fn olddefconfig(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
-    let values = read_config(&root.join(CONFIG), modules)?;
-    write_outputs(root, modules, &values)
+fn olddefconfig(config: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
+    let values = read_config(config, modules)?;
+    write_outputs(config, modules, &values)
 }
 
-fn savedefconfig(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
-    let values = read_config(&root.join(CONFIG), modules)?;
+fn savedefconfig(
+    root: &Path,
+    config: &Path,
+    modules: &[Module],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let values = read_config(config, modules)?;
     let defaults = default_values(modules);
     let mut output = String::new();
 
@@ -323,13 +371,13 @@ fn savedefconfig(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::err
 }
 
 fn write_outputs(
-    root: &Path,
+    config: &Path,
     modules: &[Module],
     values: &ConfigValues,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    fs::write(root.join(CONFIG), render_config(modules, values))?;
+    fs::write(config, render_config(modules, values))?;
     fs::write(
-        root.join(CARGO_CONFIG),
+        sidecar(config, ".cargo.toml"),
         render_cargo_config(modules, values),
     )?;
     Ok(())
@@ -383,8 +431,8 @@ fn value_for(values: &ConfigValues, module: &str, option: &str, default: bool) -
         .unwrap_or(default)
 }
 
-fn print_features(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
-    let values = read_config(&root.join(CONFIG), modules)?;
+fn print_features(config: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
+    let values = read_config(config, modules)?;
     let features = selected_features(modules, &values)
         .into_iter()
         .collect::<Vec<_>>()
@@ -441,8 +489,8 @@ fn check(builds: &[PathBuf], modules: &[Module]) -> Result<(), Box<dyn std::erro
     Err(format!("{} problems", problems.len()).into())
 }
 
-fn menuconfig(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut values = read_config(&root.join(CONFIG), modules)?;
+fn menuconfig(config: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut values = read_config(config, modules)?;
     let entries = entries_for(modules);
     if entries.is_empty() {
         return Err("no config options discovered".into());
@@ -458,7 +506,7 @@ fn menuconfig(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error:
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     result?;
-    write_outputs(root, modules, &values)?;
+    write_outputs(config, modules, &values)?;
     Ok(())
 }
 
