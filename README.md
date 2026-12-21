@@ -2,7 +2,40 @@
 
 Kernel configuration and feature selection for [SaeOS](https://github.com/sae-os/distribution).
 
-## Development
+## Standalone use
+
+From a separate Ratconf checkout with current stable Rust, run:
+
+```sh
+cargo test --locked
+cargo install --locked --path .
+```
+
+From the distribution root, these commands use the same configuration:
+
+```sh
+ratconf features
+ratconf --root sources/kernel --config "$PWD/.config" features
+ratconf --root sources/kernel check
+```
+
+The root defaults to the current directory. Its SBuild.toml can list
+`config.roots` or describe a module with `[module]` and configuration
+files or children. Both discovery and feature validation use those roots.
+
+Relative `--config` paths resolve under the selected root. The default is
+`.config`. To start a new configuration from option defaults, run
+`ratconf --root sources/kernel --config local.toml olddefconfig`.
+The parent directory must exist. Saves also write `local.toml.cargo.toml`.
+Before replacing an existing configuration, `randconfig` backs it up
+as `local.toml.old`.
+
+`features` and `savedefconfig` fail if an explicitly selected file is missing.
+`savedefconfig` writes `defconfig.toml` under the root. The `defconfig` and
+`tinyconfig` commands require a matching TOML preset in the root's
+`configs/` directory. Run `ratconf --help` for all commands.
+
+## Distribution development
 
 Follow the [distribution build guide](https://github.com/sae-os/distribution/blob/main/docs/build.md).
 Edit this project at `sources/ratconf` and run the following from the distribution root.
