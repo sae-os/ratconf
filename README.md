@@ -2,6 +2,18 @@
 
 Kernel configuration and feature selection for [SaeOS](https://github.com/sae-os/distribution).
 
+## Nix
+
+On x86_64-linux and aarch64-linux, install with `nix profile install github:sae-os/ratconf`.
+From a standalone checkout, run:
+
+```sh
+nix build
+./result/bin/ratconf --help
+nix flake check
+nix develop -c cargo test --locked
+```
+
 ## Standalone use
 
 From a separate Ratconf checkout with current stable Rust, run:
