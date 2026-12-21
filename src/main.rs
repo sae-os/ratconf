@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crossterm::event::{self, Event, KeyCode};
 use crossterm::execute;
@@ -60,7 +60,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .unwrap_or_else(|| "menuconfig".to_string());
     let root = env::current_dir()?;
-    let modules = discover_modules(&root)?;
+    let builds = config_roots(&root)?;
+    let modules = discover_modules(&builds)?;
 
     match command.as_str() {
         "menuconfig" => menuconfig(&root, &modules)?,
@@ -70,7 +71,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "olddefconfig" => olddefconfig(&root, &modules)?,
         "savedefconfig" => savedefconfig(&root, &modules)?,
         "features" => print_features(&root, &modules)?,
-        "check" => check(&root, &modules)?,
+        "check" => check(&builds, &modules)?,
         "help" | "--help" | "-h" => print_help(),
         other => return Err(format!("unknown command `{other}`").into()),
     }
@@ -92,17 +93,30 @@ fn print_help() {
     );
 }
 
-fn discover_modules(root: &Path) -> Result<Vec<Module>, Box<dyn std::error::Error>> {
-    let root_build = root.join(ROOT_BUILD);
-    let value = read_toml(&root_build)?;
-    let roots = array_of_strings(&value, &["config", "roots"]);
-    let mut modules = Vec::new();
-
-    for config_root in roots {
-        let path = root.join(config_root);
-        discover_from_build(&path, &mut modules)?;
+fn config_roots(root: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let path = root.join(ROOT_BUILD);
+    let build = read_toml(&path)?;
+    if let Some(roots) = lookup(&build, &["config", "roots"]) {
+        let paths: Vec<String> = roots.clone().try_into()?;
+        if paths.is_empty() {
+            return Err("config.roots must not be empty".into());
+        }
+        Ok(paths.into_iter().map(|p| root.join(p)).collect())
+    } else if build.get("module").is_some() {
+        Ok(vec![path])
+    } else {
+        Err(format!("{} needs [module] or config.roots", path.display()).into())
     }
+}
 
+fn discover_modules(builds: &[PathBuf]) -> Result<Vec<Module>, Box<dyn std::error::Error>> {
+    let mut modules = Vec::new();
+    for path in builds {
+        discover_from_build(path, &mut modules)?;
+    }
+    if modules.is_empty() {
+        return Err("no configuration modules discovered".into());
+    }
     Ok(modules)
 }
 
@@ -382,7 +396,7 @@ fn print_features(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::er
 /// Each config root's crate (the `Cargo.toml` beside its `SBuild.toml`)
 /// against the options: a feature no option names cannot be chosen in
 /// menuconfig, and an option naming a missing feature breaks the build.
-fn check(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
+fn check(builds: &[PathBuf], modules: &[Module]) -> Result<(), Box<dyn std::error::Error>> {
     let named = modules
         .iter()
         .flat_map(|module| module.options.iter())
@@ -390,11 +404,8 @@ fn check(root: &Path, modules: &[Module]) -> Result<(), Box<dyn std::error::Erro
         .collect::<BTreeSet<_>>();
     let mut declared = BTreeSet::new();
     let mut problems = Vec::new();
-    let build = read_toml(&root.join(ROOT_BUILD))?;
-    for config_root in array_of_strings(&build, &["config", "roots"]) {
-        let build_path = root.join(&config_root);
-        let base = build_path.parent().unwrap_or(root);
-        let manifest = base.join("Cargo.toml");
+    for build_path in builds {
+        let manifest = build_path.with_file_name("Cargo.toml");
         let Some(features) = read_toml(&manifest)?
             .get("features")
             .and_then(Value::as_table)
