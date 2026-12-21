@@ -60,6 +60,26 @@ fn write_random(root: &Path, modules: &[Module], seed: u32) -> Result<(), Box<dy
 mod tests {
     use super::*;
 
+    fn fixture() -> Vec<Module> {
+        ["drivers", "testing"]
+            .into_iter()
+            .map(|id| Module {
+                id: id.into(),
+                name: id.into(),
+                description: None,
+                options: (0..8)
+                    .map(|n| crate::OptionDef {
+                        id: format!("option_{n}"),
+                        name: format!("Option {n}"),
+                        default: false,
+                        feature: Some(format!("{id}-{n}")),
+                        help: None,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     #[test]
     fn accepts_only_u32_literals() {
         assert_eq!(parse_seed("0"), Ok(0));
@@ -81,8 +101,7 @@ mod tests {
 
     #[test]
     fn replay_replaces_both_outputs_and_keeps_the_previous_config() {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let modules = crate::discover_modules(&repo).unwrap();
+        let modules = fixture();
         let root = env::temp_dir().join(format!("ratconf-replay-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let active = root.join(CONFIG);
@@ -104,8 +123,7 @@ mod tests {
 
     #[test]
     fn stable_across_discovery_order() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut modules = crate::discover_modules(&root).unwrap();
+        let mut modules = fixture();
         let expected = random_values(&modules, 0);
         modules.reverse();
         for module in &mut modules {
@@ -113,6 +131,6 @@ mod tests {
         }
         assert_eq!(random_values(&modules, 0), expected);
         assert_ne!(random_values(&modules, 1), expected);
-        assert!(expected["kernel.testing"].contains_key("boot_test"));
+        assert!(expected["testing"].contains_key("option_0"));
     }
 }
